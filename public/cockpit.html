@@ -65,6 +65,37 @@
     </div>
   </section>
 
+  <!-- Adaptive Conductor Action Deck -->
+  <section class="conductor-deck" id="conductorDeck">
+    <div class="deck-status-strip">
+      <div class="deck-status-left">
+        <span class="conductor-icon">⚡</span>
+        <span class="conductor-title">Conductor Action Deck</span>
+        <span id="deckArchBadge" class="deck-badge unprofiled">Unprofiled</span>
+      </div>
+      <div class="deck-actions-wrap" id="deckActionsWrap">
+        <button id="btnDeckProfile" class="deck-btn highlight" title="Detect Stack & Generate ARCHITECTURE.md">
+          <span>🔍</span> Scan & Profile Stack
+        </button>
+        <button id="btnDeckSetupRunner" class="deck-btn" title="Generate Unified scripts/dev.ps1 & scripts/dev.sh">
+          <span>⚡</span> Setup Stack Runner
+        </button>
+        <button id="btnDeckLaunchFull" class="deck-btn primary" title="Launch Full Multi-Service Local Stack">
+          <span>🚀</span> Launch Full Stack
+        </button>
+        <button id="btnDeckTokens" class="deck-btn" title="Generate 60-30-10 Design Tokens & DESIGN.md">
+          <span>🎨</span> Design Tokens
+        </button>
+        <button id="btnDeckInterrogate" class="deck-btn" title="Adversarial Audit & Interrogate Git Diff">
+          <span>🕵️</span> Interrogate Diff
+        </button>
+        <button id="btnDeckDocs" class="deck-btn" title="Doc Craft Engine">
+          <span>📄</span> Build Docs
+        </button>
+      </div>
+    </div>
+  </section>
+
   <!-- Tabs Navigation -->
   <nav class="cockpit-tabs">
     <button class="tab-btn active" data-tab="tabPorts">
@@ -78,6 +109,10 @@
     <button class="tab-btn" data-tab="tabGit">
       <span class="tab-icon">🧭</span> Git & Branch
       <span id="badgeGit" class="tab-badge yellow hidden">0</span>
+    </button>
+    <button class="tab-btn" data-tab="tabAgent">
+      <span class="tab-icon">🤖</span> Conductor Chat & Terminal
+      <span id="badgeAgent" class="tab-badge green hidden">Active</span>
     </button>
   </nav>
 
@@ -183,6 +218,62 @@
             </tbody>
           </table>
         </div>
+      </div>
+    </section>
+
+    <!-- TAB 4: CONDUCTOR CHAT & TERMINAL -->
+    <section id="tabAgent" class="tab-pane">
+      <div class="pane-toolbar agent-toolbar">
+        <div class="agent-engine-select-group">
+          <label for="agentEngineSelect">Agent Runner:</label>
+          <select id="agentEngineSelect" class="agent-select">
+            <option value="agy">Antigravity (agy)</option>
+            <option value="claude">Claude Code (claude)</option>
+            <option value="gemini">Gemini CLI (gemini)</option>
+            <option value="cursor">Cursor Agent</option>
+            <option value="shell">Native Shell Script</option>
+          </select>
+
+          <label for="agentEnvSelect" style="margin-left: 10px;">Target OS:</label>
+          <select id="agentEnvSelect" class="agent-select">
+            <option value="windows">Windows Native</option>
+            <option value="ubuntu">Ubuntu (WSL)</option>
+          </select>
+        </div>
+
+        <div class="toolbar-actions">
+          <label class="checkbox-label">
+            <input type="checkbox" id="chkAgentAutoScroll" checked> Auto-scroll
+          </label>
+          <button id="btnClearAgentLogs" class="pill-btn">🧹 Clear</button>
+        </div>
+      </div>
+
+      <!-- Quick Dispatch Chips -->
+      <div class="quick-prompt-chips">
+        <span class="chips-label">Quick Commands:</span>
+        <button class="prompt-chip" data-prompt="/hub Analyze workspace status and suggest next steps">/hub</button>
+        <button class="prompt-chip" data-prompt="/federated-flow Design dual contract spine and plan multi-feature integration">/federated-flow</button>
+        <button class="prompt-chip" data-prompt="/dev-stack Audit open ports and generate cross-platform runners">/dev-stack</button>
+        <button class="prompt-chip" data-prompt="/architect Inspect boundaries and domain types before implementation">/architect</button>
+        <button class="prompt-chip" data-prompt="/interrogate Skeptical adversarial review of all uncommitted diffs">/interrogate</button>
+        <button class="prompt-chip" data-prompt="/doc-craft Generate comprehensive architecture documentation">/doc-craft</button>
+      </div>
+
+      <!-- Terminal Streaming Output Box -->
+      <div class="terminal-window agent-terminal-output" id="agentTerminalOutput">
+        <div class="terminal-line system">[Conductor Agent Terminal Ready. Type an objective or select a command chip below.]</div>
+      </div>
+
+      <!-- Chat / Prompt Input Bar -->
+      <div class="agent-chat-input-bar">
+        <input type="text" id="agentPromptInput" class="agent-prompt-input" placeholder="Enter objective or slash command (e.g. /hub audit code or /dev-stack)..." autocomplete="off" spellcheck="false">
+        <button id="btnSendAgentPrompt" class="btn btn-primary btn-agent-send">
+          <span>Run Prompt ⏎</span>
+        </button>
+        <button id="btnStopAgentPrompt" class="btn btn-danger hidden">
+          <span>⏹ Stop</span>
+        </button>
       </div>
     </section>
   </main>

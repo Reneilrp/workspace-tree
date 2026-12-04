@@ -66,6 +66,19 @@
           <div id="searchResults" class="search-dropdown hidden"></div>
         </div>
 
+        <!-- Dual-POV View Switcher -->
+        <div class="pov-switcher-group" id="povSwitcherGroup">
+          <button id="btnPovTree" class="pov-pill-btn active" title="Visual Tree Canvas View (Windows & WSL Ubuntu)">
+            <span class="pov-icon">🌲</span>
+            <span>Visual Tree</span>
+          </button>
+          <button id="btnPovCards" class="pov-pill-btn" title="Curated Project Cards Grid (Imported & Pinned Projects)">
+            <span class="pov-icon">🗂️</span>
+            <span>Project Cards</span>
+            <span id="pinnedProjectsCountBadge" class="pov-badge">0</span>
+          </button>
+        </div>
+
         <!-- Quick View Filter -->
         <div class="view-filter-group" id="mainViewFilterGroup">
           <button id="btnFilterProjects" class="filter-pill-btn active" title="Show only coding projects (Node.js, Python, Rust, Git, Docker, etc.)">
@@ -214,6 +227,36 @@
   <!-- Interactive Canvas -->
   <main class="canvas-wrapper">
     <canvas id="treeCanvas"></canvas>
+
+    <!-- Project Cards Grid (Mission Control POV) -->
+    <div id="projectCardsView" class="project-cards-view hidden">
+      <div class="cards-view-header">
+        <div class="cards-view-title-group">
+          <div class="cards-title-row">
+            <h2>🗂️ Mission Control & Pinned Projects</h2>
+            <span class="cards-sub-badge" id="cardsActiveCount">0 Active Servers</span>
+          </div>
+          <p class="cards-description">Curated workspace dashboard for fast stack orchestration, live port inspection, and agent execution.</p>
+        </div>
+        <div class="cards-view-actions">
+          <div class="cards-search-wrap">
+            <svg class="cards-search-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="8"></circle><line x1="21" y1="21" x2="16.65" y2="16.65"></line></svg>
+            <input type="text" id="cardsSearchInput" placeholder="Filter pinned projects..." autocomplete="off">
+          </div>
+          <button id="btnImportProject" class="btn-import-project" title="Import or Pin New Project">
+            <span>➕</span>
+            <span>Import / Pin Project</span>
+          </button>
+          <button id="btnRefreshCards" class="btn-refresh-cards" title="Refresh Live Ports & Status">
+            <span>🔄</span>
+          </button>
+        </div>
+      </div>
+
+      <div id="projectCardsGrid" class="project-cards-grid">
+        <!-- Dynamically rendered project cards -->
+      </div>
+    </div>
     
     <!-- Legend / Quick Jump Pill (Shown on Home View) -->
     <div id="homeLegend" class="legend-panel">
@@ -482,6 +525,57 @@
               </div>
             </div>
           </div>
+
+          <!-- Card 7: Conductor & Agent Engine Settings -->
+          <div class="settings-card">
+            <div class="settings-card-header">
+              <div class="card-header-left">
+                <span class="card-header-icon">🤖</span>
+                <div>
+                  <h4>Conductor & Coding Agent Engine</h4>
+                  <p class="card-header-sub">Configure default CLI runner, deep thinking reasoning budget, and target platform</p>
+                </div>
+              </div>
+            </div>
+            <div class="settings-card-body">
+              <div class="setting-row">
+                <div>
+                  <label style="margin-bottom: 2px;">Default Agent CLI</label>
+                  <p style="font-size: 11px; color: var(--text-muted); margin: 0;">Primary CLI engine invoked in Cockpit terminal chat</p>
+                </div>
+                <div class="pill-options" id="agentEngineOptions">
+                  <button class="pill-opt active" data-engine="agy">Antigravity (agy)</button>
+                  <button class="pill-opt" data-engine="claude">Claude Code</button>
+                  <button class="pill-opt" data-engine="gemini">Gemini CLI</button>
+                  <button class="pill-opt" data-engine="cursor">Cursor</button>
+                  <button class="pill-opt" data-engine="shell">Shell / Direct</button>
+                </div>
+              </div>
+
+              <div class="setting-row">
+                <div>
+                  <label style="margin-bottom: 2px;">Reasoning Budget</label>
+                  <p style="font-size: 11px; color: var(--text-muted); margin: 0;">Model cognitive effort applied by Conductor sub-orchestrator</p>
+                </div>
+                <div class="pill-options" id="agentBudgetOptions">
+                  <button class="pill-opt active" data-budget="large (xhigh)">Large (xhigh / Deep Thinking)</button>
+                  <button class="pill-opt" data-budget="medium">Medium</button>
+                  <button class="pill-opt" data-budget="standard">Standard</button>
+                </div>
+              </div>
+
+              <div class="setting-row">
+                <div>
+                  <label style="margin-bottom: 2px;">Default Target OS</label>
+                  <p style="font-size: 11px; color: var(--text-muted); margin: 0;">Execution environment for agent subprocesses</p>
+                </div>
+                <div class="pill-options" id="agentEnvOptions">
+                  <button class="pill-opt active" data-env="windows">Windows Native</button>
+                  <button class="pill-opt" data-env="ubuntu">Ubuntu (WSL)</button>
+                </div>
+              </div>
+            </div>
+          </div>
         </div>
       </div>
     </div>
@@ -636,6 +730,37 @@
         <div class="modal-footer">
           <button id="btnCancelCustomCmd" class="btn btn-secondary">Cancel</button>
           <button id="btnSaveCustomCmd" class="btn btn-primary">Save & Select Command</button>
+        </div>
+      </div>
+    </div>
+
+    <!-- Import / Pin Project Modal -->
+    <div id="importProjectModal" class="modal-backdrop hidden">
+      <div class="settings-modal-card" style="max-width: 520px;">
+        <div class="settings-modal-header">
+          <div class="modal-title-group">
+            <span class="modal-icon">📌</span>
+            <div>
+              <h3>Import or Pin Project</h3>
+              <p>Add any project folder from Windows or WSL Ubuntu to Mission Control</p>
+            </div>
+          </div>
+          <button id="btnCloseImportModal" class="close-btn">&times;</button>
+        </div>
+        <div class="settings-modal-body" style="padding: 16px 20px;">
+          <div class="form-group" style="margin-bottom: 14px;">
+            <label for="importProjectPath" style="display: block; font-size: 12px; font-weight: 600; margin-bottom: 6px;">Project Directory Path</label>
+            <input type="text" id="importProjectPath" class="modal-input" placeholder="e.g. C:\Users\ASUS TUF A5\my-project or /home/pheinz/api" spellcheck="false" autocomplete="off" style="width: 100%; box-sizing: border-box; padding: 10px 12px; border-radius: 8px; border: 1px solid var(--border-color); background: var(--bg-surface); color: var(--text-main); font-family: 'JetBrains Mono', monospace; font-size: 12px;">
+            <p style="font-size: 11px; color: var(--text-muted); margin: 6px 0 0 0;">Tip: Enter any Windows directory path or WSL Ubuntu path.</p>
+          </div>
+          <div class="form-group" style="margin-bottom: 8px;">
+            <label for="importProjectName" style="display: block; font-size: 12px; font-weight: 600; margin-bottom: 6px;">Display Alias (Optional)</label>
+            <input type="text" id="importProjectName" class="modal-input" placeholder="e.g. Core API / Web Frontend" spellcheck="false" style="width: 100%; box-sizing: border-box; padding: 10px 12px; border-radius: 8px; border: 1px solid var(--border-color); background: var(--bg-surface); color: var(--text-main); font-size: 13px;">
+          </div>
+        </div>
+        <div class="modal-footer" style="padding: 12px 20px; border-top: 1px solid var(--border-color); display: flex; justify-content: flex-end; gap: 8px;">
+          <button id="btnCancelImport" class="btn btn-secondary">Cancel</button>
+          <button id="btnSubmitImport" class="btn btn-primary" style="background: var(--accent-cyan); color: #fff; border: none; padding: 8px 16px; border-radius: 8px; font-weight: 600; cursor: pointer;">Pin Project</button>
         </div>
       </div>
     </div>

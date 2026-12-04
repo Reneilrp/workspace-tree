@@ -3958,7 +3958,7 @@ requestAnimationFrame(render);
 // ==========================================
 // 15. AUTO-UPDATE CHECKER (GitHub Releases)
 // ==========================================
-const APP_VERSION = '1.1.3';
+const APP_VERSION = '1.2.0';
 const GITHUB_REPO = 'Reneilrp/workspace-tree';
 
 function isNewerVersion(remoteTag, localVer) {
@@ -4022,3 +4022,371 @@ async function checkForUpdates() {
 
 // Check for updates 3 seconds after startup
 setTimeout(checkForUpdates, 3000);
+
+// ================================================================
+// Dual-POV Switcher & Project Cards Manager (Conductor Stack)
+// ================================================================
+
+function escapeHtml(str) {
+  if (!str) return '';
+  return String(str)
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
+
+let currentPovMode = 'tree';
+let pinnedProjectsList = [];
+
+const btnPovTree = document.getElementById('btnPovTree');
+const btnPovCards = document.getElementById('btnPovCards');
+const pinnedProjectsCountBadge = document.getElementById('pinnedProjectsCountBadge');
+const projectCardsView = document.getElementById('projectCardsView');
+const projectCardsGrid = document.getElementById('projectCardsGrid');
+const cardsActiveCount = document.getElementById('cardsActiveCount');
+const cardsSearchInput = document.getElementById('cardsSearchInput');
+const btnImportProject = document.getElementById('btnImportProject');
+const btnRefreshCards = document.getElementById('btnRefreshCards');
+
+const importProjectModal = document.getElementById('importProjectModal');
+const btnCloseImportModal = document.getElementById('btnCloseImportModal');
+const btnCancelImport = document.getElementById('btnCancelImport');
+const btnSubmitImport = document.getElementById('btnSubmitImport');
+const importProjectPath = document.getElementById('importProjectPath');
+const importProjectName = document.getElementById('importProjectName');
+
+const agentEngineOptions = document.getElementById('agentEngineOptions');
+const agentBudgetOptions = document.getElementById('agentBudgetOptions');
+const agentEnvOptions = document.getElementById('agentEnvOptions');
+
+function setPovMode(mode) {
+  currentPovMode = mode;
+  if (btnPovTree) btnPovTree.classList.toggle('active', mode === 'tree');
+  if (btnPovCards) btnPovCards.classList.toggle('active', mode === 'cards');
+
+  if (mode === 'cards') {
+    if (projectCardsView) projectCardsView.classList.remove('hidden');
+    if (homeLegend) homeLegend.classList.add('hidden');
+    loadPinnedProjects();
+  } else {
+    if (projectCardsView) projectCardsView.classList.add('hidden');
+    if (homeLegend && activeTabId === 'home') homeLegend.classList.remove('hidden');
+  }
+}
+
+if (btnPovTree) btnPovTree.addEventListener('click', () => setPovMode('tree'));
+if (btnPovCards) btnPovCards.addEventListener('click', () => setPovMode('cards'));
+
+async function loadPinnedProjects() {
+  try {
+    const res = await fetch('/api/projects/pinned');
+    const data = await res.json();
+    if (data.success && Array.isArray(data.projects)) {
+      pinnedProjectsList = data.projects;
+      if (pinnedProjectsCountBadge) {
+        pinnedProjectsCountBadge.textContent = pinnedProjectsList.length;
+      }
+      renderPinnedCards();
+    }
+  } catch (err) {
+    console.error('Failed to load pinned projects:', err);
+  }
+}
+
+function renderPinnedCards() {
+  if (!projectCardsGrid) return;
+  const filter = (cardsSearchInput ? cardsSearchInput.value : '').toLowerCase().trim();
+  const list = pinnedProjectsList.filter(p => {
+    if (!filter) return true;
+    return (p.name || '').toLowerCase().includes(filter) || (p.path || '').toLowerCase().includes(filter);
+  });
+
+  const activeRunningCount = pinnedProjectsList.filter(p => p.isRunning || (p.ports && p.ports.length > 0)).length;
+  if (cardsActiveCount) {
+    cardsActiveCount.textContent = `${activeRunningCount} Active Server${activeRunningCount === 1 ? '' : 's'}`;
+  }
+
+  if (list.length === 0) {
+    projectCardsGrid.innerHTML = `
+      <div class="cards-empty-state">
+        <div class="cards-empty-icon">🗂️</div>
+        <h3>No Pinned Projects Yet</h3>
+        <p>Pin frequently used workspaces or import any directory from Windows or WSL Ubuntu.</p>
+        <button class="btn-import-project" id="btnEmptyImport" style="margin: 0 auto;">
+          <span>➕</span> Pin Your First Project
+        </button>
+      </div>
+    `;
+    const btnEmpty = document.getElementById('btnEmptyImport');
+    if (btnEmpty) btnEmpty.addEventListener('click', () => openImportModal());
+    return;
+  }
+
+  projectCardsGrid.innerHTML = '';
+  list.forEach(project => {
+    const card = document.createElement('div');
+    card.className = 'project-card';
+
+    const isRunning = project.isRunning || (project.ports && project.ports.length > 0);
+    const portLabel = project.ports && project.ports.length > 0
+      ? `:${project.ports.join(', :')}`
+      : (project.isRunning ? 'Active' : 'Idle');
+
+    const stackType = (project.stackInfo && project.stackInfo.projectType) || 'Project';
+    const hasArch = project.hasArchitecture;
+
+    card.innerHTML = `
+      <div>
+        <div class="card-top-row">
+          <div class="card-badges-left">
+            <span class="card-os-pill ${project.os}">${project.os === 'ubuntu' ? 'WSL' : 'Win'}</span>
+            <span class="card-port-pill ${isRunning ? 'active' : 'idle'}">
+              ${isRunning ? '<span class="pulse-dot-green"></span>' : ''}
+              <span>${portLabel}</span>
+            </span>
+          </div>
+          <button class="btn-card-unpin" title="Unpin from Mission Control" data-path="${encodeURIComponent(project.path)}">
+            ✕
+          </button>
+        </div>
+
+        <div class="card-title-row">
+          <h3 class="card-project-name" title="Open Project Cockpit">${escapeHtml(project.name)}</h3>
+          <span class="card-project-path" title="${escapeHtml(project.path)}">${escapeHtml(project.path)}</span>
+        </div>
+
+        <div class="card-stack-row">
+          <span class="stack-tag">${escapeHtml(stackType)}</span>
+          ${hasArch ? '<span class="stack-tag arch">ARCHITECTURE.md</span>' : ''}
+          ${project.activeCommand ? `<span class="stack-tag" style="background:#eff6ff; color:#0284c7;">${escapeHtml(project.activeCommand)}</span>` : ''}
+        </div>
+      </div>
+
+      <div class="card-actions-row">
+        <button class="btn-card-action primary btn-launch-stack" data-path="${encodeURIComponent(project.path)}" title="Start Dev Stack">
+          <span>🚀 Launch</span>
+        </button>
+        <button class="btn-card-action btn-open-cockpit" data-path="${encodeURIComponent(project.path)}" title="Open Dedicated Cockpit">
+          <span>⚡ Cockpit</span>
+        </button>
+        <button class="btn-card-action btn-open-code" data-path="${encodeURIComponent(project.path)}" title="Open in VS Code">
+          <span>💻 Code</span>
+        </button>
+      </div>
+    `;
+
+    // Bind event listeners
+    const titleEl = card.querySelector('.card-project-name');
+    if (titleEl) {
+      titleEl.addEventListener('click', () => openProjectCockpit(project.path));
+    }
+
+    const btnUnpin = card.querySelector('.btn-card-unpin');
+    if (btnUnpin) {
+      btnUnpin.addEventListener('click', async (e) => {
+        e.stopPropagation();
+        await unpinProjectFromApi(project.path);
+      });
+    }
+
+    const btnCockpit = card.querySelector('.btn-open-cockpit');
+    if (btnCockpit) {
+      btnCockpit.addEventListener('click', () => openProjectCockpit(project.path));
+    }
+
+    const btnCode = card.querySelector('.btn-open-code');
+    if (btnCode) {
+      btnCode.addEventListener('click', async () => {
+        try {
+          await fetch('/api/launch', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ action: 'vscode', path: project.path })
+          });
+        } catch {}
+      });
+    }
+
+    const btnLaunch = card.querySelector('.btn-launch-stack');
+    if (btnLaunch) {
+      btnLaunch.addEventListener('click', async () => {
+        btnLaunch.textContent = 'Starting...';
+        btnLaunch.disabled = true;
+        try {
+          const res = await fetch('/api/server-start', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              path: project.path,
+              command: (project.stackInfo && project.stackInfo.defaultScript) ? project.stackInfo.defaultScript.command : 'npm run dev',
+              name: project.name
+            })
+          });
+          const data = await res.json();
+          if (data.success) {
+            btnLaunch.textContent = 'Running 🟢';
+            loadPinnedProjects();
+          } else {
+            alert('Failed to launch: ' + (data.error || 'Unknown error'));
+            btnLaunch.textContent = '🚀 Launch';
+          }
+        } catch (err) {
+          alert('Launch error: ' + err.message);
+          btnLaunch.textContent = '🚀 Launch';
+        } finally {
+          btnLaunch.disabled = false;
+        }
+      });
+    }
+
+    projectCardsGrid.appendChild(card);
+  });
+}
+
+function openProjectCockpit(targetPath) {
+  const enc = encodeURIComponent(targetPath);
+  window.open(`/cockpit.html?path=${enc}`, `cockpit_${targetPath.replace(/[^a-zA-Z0-9]/g, '_')}`, 'width=1100,height=750');
+}
+
+async function unpinProjectFromApi(targetPath) {
+  try {
+    await fetch('/api/projects/unpin', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ path: targetPath })
+    });
+    await loadPinnedProjects();
+  } catch (err) {
+    console.error('Failed to unpin project:', err);
+  }
+}
+
+function openImportModal() {
+  if (importProjectModal) {
+    if (importProjectPath) importProjectPath.value = '';
+    if (importProjectName) importProjectName.value = '';
+    importProjectModal.classList.remove('hidden');
+    if (importProjectPath) importProjectPath.focus();
+  }
+}
+
+function closeImportModal() {
+  if (importProjectModal) importProjectModal.classList.add('hidden');
+}
+
+if (btnImportProject) btnImportProject.addEventListener('click', openImportModal);
+if (btnCloseImportModal) btnCloseImportModal.addEventListener('click', closeImportModal);
+if (btnCancelImport) btnCancelImport.addEventListener('click', closeImportModal);
+
+if (btnSubmitImport) {
+  btnSubmitImport.addEventListener('click', async () => {
+    const rawPath = importProjectPath ? importProjectPath.value.trim() : '';
+    const rawName = importProjectName ? importProjectName.value.trim() : '';
+    if (!rawPath) {
+      alert('Please enter a project directory path');
+      return;
+    }
+    btnSubmitImport.disabled = true;
+    try {
+      const res = await fetch('/api/projects/pin', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ path: rawPath, name: rawName || undefined })
+      });
+      const data = await res.json();
+      if (data.success) {
+        closeImportModal();
+        await loadPinnedProjects();
+      } else {
+        alert(data.error || 'Failed to pin project');
+      }
+    } catch (err) {
+      alert('Error pinning project: ' + err.message);
+    } finally {
+      btnSubmitImport.disabled = false;
+    }
+  });
+}
+
+if (cardsSearchInput) {
+  cardsSearchInput.addEventListener('input', () => renderPinnedCards());
+}
+
+if (btnRefreshCards) {
+  btnRefreshCards.addEventListener('click', async () => {
+    btnRefreshCards.style.transform = 'rotate(180deg)';
+    await loadPinnedProjects();
+    setTimeout(() => { btnRefreshCards.style.transform = 'none'; }, 300);
+  });
+}
+
+async function initConductorSettings() {
+  try {
+    const res = await fetch('/api/conductor/settings');
+    const data = await res.json();
+    if (data.success && data.settings) {
+      const s = data.settings;
+      if (agentEngineOptions && s.defaultEngine) {
+        agentEngineOptions.querySelectorAll('.pill-opt').forEach(btn => {
+          btn.classList.toggle('active', btn.getAttribute('data-engine') === s.defaultEngine);
+        });
+      }
+      if (agentBudgetOptions && s.reasoningBudget) {
+        agentBudgetOptions.querySelectorAll('.pill-opt').forEach(btn => {
+          btn.classList.toggle('active', btn.getAttribute('data-budget') === s.reasoningBudget);
+        });
+      }
+      if (agentEnvOptions && s.defaultEnv) {
+        agentEnvOptions.querySelectorAll('.pill-opt').forEach(btn => {
+          btn.classList.toggle('active', btn.getAttribute('data-env') === s.defaultEnv);
+        });
+      }
+    }
+  } catch {}
+
+  if (agentEngineOptions) {
+    agentEngineOptions.querySelectorAll('.pill-opt').forEach(btn => {
+      btn.addEventListener('click', async () => {
+        agentEngineOptions.querySelectorAll('.pill-opt').forEach(b => b.classList.remove('active'));
+        btn.classList.add('active');
+        await fetch('/api/conductor/settings', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ defaultEngine: btn.getAttribute('data-engine') })
+        });
+      });
+    });
+  }
+  if (agentBudgetOptions) {
+    agentBudgetOptions.querySelectorAll('.pill-opt').forEach(btn => {
+      btn.addEventListener('click', async () => {
+        agentBudgetOptions.querySelectorAll('.pill-opt').forEach(b => b.classList.remove('active'));
+        btn.classList.add('active');
+        await fetch('/api/conductor/settings', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ reasoningBudget: btn.getAttribute('data-budget') })
+        });
+      });
+    });
+  }
+  if (agentEnvOptions) {
+    agentEnvOptions.querySelectorAll('.pill-opt').forEach(btn => {
+      btn.addEventListener('click', async () => {
+        agentEnvOptions.querySelectorAll('.pill-opt').forEach(b => b.classList.remove('active'));
+        btn.classList.add('active');
+        await fetch('/api/conductor/settings', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ defaultEnv: btn.getAttribute('data-env') })
+        });
+      });
+    });
+  }
+}
+
+// Initial fetch on app load
+loadPinnedProjects();
+initConductorSettings();

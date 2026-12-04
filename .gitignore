@@ -14,3 +14,6 @@ src-tauri/gen/schemas/
 Thumbs.db
 *.tmp
 *.log
+
+# Conductor & user state
+data/*.json

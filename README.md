@@ -73,7 +73,7 @@ Traditional file trees don't fix this: they show static, monochrome folder trees
        └── web-frontend [React • Port :5173]                 └── worker [Rust • Cargo]
 ```
 
-### 🎛️ Detached Cockpit Studio (v1.1.3)
+### 🎛️ Detached Cockpit Studio (v1.2.0)
 > A dedicated multi-window companion workspace with live pre-flight diagnostics, branch tracking, and a built-in process supervisor.
 
 - **🛡️ Ports & Sockets (Zombie Killer):** Instantly locates which process is hogging ports `3000`, `5173`, `8000`, or `8080` and kills it with one click across both OSs.
@@ -137,7 +137,7 @@ Trigger commands and actions directly from the project inspector card or the Coc
 
 | Platform | Package | Install Command / Action |
 |---|---|---|
-| **Windows 10+ (x64)** | [**Workspace-Tree-Setup-v1.1.3.exe**](https://github.com/Reneilrp/workspace-tree/releases/latest) | Run installer wizard (~2.1 MB) with desktop & start menu shortcuts |
+| **Windows 10+ (x64)** | [**Workspace-Tree-Setup-v1.2.0.exe**](https://github.com/Reneilrp/workspace-tree/releases/latest) | Run installer wizard (~2.1 MB) with desktop & start menu shortcuts |
 | **Debian / Ubuntu (x64)** | [`.deb` Package](https://github.com/Reneilrp/workspace-tree/releases/latest) | `sudo dpkg -i workspace-tree_*_amd64.deb` |
 | **Universal Linux (x64)** | [`.AppImage`](https://github.com/Reneilrp/workspace-tree/releases/latest) | `chmod +x workspace-tree_*_amd64.AppImage && ./workspace-tree_*_amd64.AppImage` |
 

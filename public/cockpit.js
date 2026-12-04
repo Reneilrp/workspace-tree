@@ -23,6 +23,26 @@
   const btnStartServer = document.getElementById('btnStartServer');
   const btnStopServer = document.getElementById('btnStopServer');
 
+  // Conductor Action Deck Elements
+  const deckArchBadge = document.getElementById('deckArchBadge');
+  const btnDeckProfile = document.getElementById('btnDeckProfile');
+  const btnDeckSetupRunner = document.getElementById('btnDeckSetupRunner');
+  const btnDeckLaunchFull = document.getElementById('btnDeckLaunchFull');
+  const btnDeckTokens = document.getElementById('btnDeckTokens');
+  const btnDeckInterrogate = document.getElementById('btnDeckInterrogate');
+  const btnDeckDocs = document.getElementById('btnDeckDocs');
+  const badgeAgent = document.getElementById('badgeAgent');
+
+  // Agent Chat & Terminal Elements
+  const agentEngineSelect = document.getElementById('agentEngineSelect');
+  const agentEnvSelect = document.getElementById('agentEnvSelect');
+  const chkAgentAutoScroll = document.getElementById('chkAgentAutoScroll');
+  const btnClearAgentLogs = document.getElementById('btnClearAgentLogs');
+  const agentTerminalOutput = document.getElementById('agentTerminalOutput');
+  const agentPromptInput = document.getElementById('agentPromptInput');
+  const btnSendAgentPrompt = document.getElementById('btnSendAgentPrompt');
+  const btnStopAgentPrompt = document.getElementById('btnStopAgentPrompt');
+
   // Badges
   const badgePorts = document.getElementById('badgePorts');
   const badgeLogs = document.getElementById('badgeLogs');
@@ -125,6 +145,8 @@
     refreshPorts();
     refreshGitStatus();
     checkServerStatus();
+    checkArchitectureStatus();
+    startSseLogs();
   }
 
   // Modal Elements
@@ -676,7 +698,9 @@
       sseSource.onmessage = (event) => {
         try {
           const payload = JSON.parse(event.data);
-          if (payload.text) {
+          if (payload.type === 'agent-stream') {
+            appendAgentLog(payload.text, payload.stream || 'stdout');
+          } else if (payload.text) {
             appendLog(payload.text, payload.stream || 'stdout');
           }
         } catch {
@@ -725,5 +749,262 @@
     navigator.clipboard.writeText(currentPath);
     btnCopyPath.textContent = 'Copied!';
     setTimeout(() => { btnCopyPath.textContent = 'Copy'; }, 1800);
+  });
+
+  // ================================================================
+  // 10. Conductor Action Deck & Agent Chat Implementation
+  // ================================================================
+
+  function switchToTab(targetId) {
+    tabButtons.forEach(b => {
+      b.classList.toggle('active', b.getAttribute('data-tab') === targetId);
+    });
+    tabPanes.forEach(p => {
+      p.classList.toggle('active', p.id === targetId);
+    });
+  }
+
+  async function checkArchitectureStatus() {
+    if (!currentPath) return;
+    try {
+      const res = await fetch('/api/conductor/profile', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ path: currentPath })
+      });
+      const data = await res.json();
+      if (data.success && data.content) {
+        if (deckArchBadge) {
+          deckArchBadge.textContent = 'Profiled 🟢';
+          deckArchBadge.className = 'deck-badge profiled';
+        }
+        if (btnDeckProfile) {
+          btnDeckProfile.innerHTML = '<span>🔄</span> Re-scan Stack';
+          btnDeckProfile.classList.remove('highlight');
+        }
+      } else {
+        if (deckArchBadge) {
+          deckArchBadge.textContent = 'Unprofiled';
+          deckArchBadge.className = 'deck-badge unprofiled';
+        }
+        if (btnDeckProfile) {
+          btnDeckProfile.innerHTML = '<span>🔍</span> Scan & Profile Stack';
+          btnDeckProfile.classList.add('highlight');
+        }
+      }
+    } catch {}
+  }
+
+  if (btnDeckProfile) {
+    btnDeckProfile.addEventListener('click', async () => {
+      btnDeckProfile.disabled = true;
+      appendLog('[Conductor] Scanning project stack & running detect_stack.py...', 'system');
+      switchToTab('tabLogs');
+      try {
+        const res = await fetch('/api/conductor/profile', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ path: currentPath, forceRescan: true })
+        });
+        const data = await res.json();
+        if (data.success) {
+          appendLog(`[Conductor] ✅ Successfully generated canonical ARCHITECTURE.md!`, 'stdout');
+          checkArchitectureStatus();
+        } else {
+          appendLog(`[Conductor Error] ${data.error || 'Failed to profile stack'}`, 'stderr');
+        }
+      } catch (err) {
+        appendLog(`[Conductor Error] ${err.message}`, 'stderr');
+      } finally {
+        btnDeckProfile.disabled = false;
+      }
+    });
+  }
+
+  if (btnDeckSetupRunner) {
+    btnDeckSetupRunner.addEventListener('click', async () => {
+      btnDeckSetupRunner.disabled = true;
+      appendLog('[Conductor] Generating scripts/dev.ps1 and scripts/dev.sh...', 'system');
+      switchToTab('tabLogs');
+      try {
+        const res = await fetch('/api/conductor/generate-runner', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ path: currentPath })
+        });
+        const data = await res.json();
+        if (data.success) {
+          appendLog(`[Conductor] ✅ Generated cross-platform runners: ${data.files.join(', ')}`, 'stdout');
+          const isWsl = projectOsBadge.textContent.includes('Ubuntu');
+          const scriptCmd = isWsl ? 'bash scripts/dev.sh' : 'powershell -ExecutionPolicy Bypass -File scripts/dev.ps1';
+          const opt = document.createElement('option');
+          opt.value = scriptCmd;
+          opt.textContent = `🚀 Full Stack Runner (${isWsl ? 'dev.sh' : 'dev.ps1'})`;
+          scriptSelect.insertBefore(opt, scriptSelect.firstChild);
+          scriptSelect.selectedIndex = 0;
+          updateScriptCwdDisplay();
+        } else {
+          appendLog(`[Conductor Error] ${data.error || 'Failed to generate runner'}`, 'stderr');
+        }
+      } catch (err) {
+        appendLog(`[Conductor Error] ${err.message}`, 'stderr');
+      } finally {
+        btnDeckSetupRunner.disabled = false;
+      }
+    });
+  }
+
+  if (btnDeckLaunchFull) {
+    btnDeckLaunchFull.addEventListener('click', async () => {
+      const isWsl = projectOsBadge.textContent.includes('Ubuntu');
+      const scriptCmd = isWsl ? 'bash scripts/dev.sh' : 'powershell -ExecutionPolicy Bypass -File scripts/dev.ps1';
+      appendLog(`[Conductor] 🚀 Launching full dev stack (${scriptCmd})...`, 'system');
+      switchToTab('tabLogs');
+      btnDeckLaunchFull.disabled = true;
+      try {
+        const res = await fetch('/api/server-start', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            path: currentPath,
+            command: scriptCmd,
+            name: `${projectName.textContent} (Full Stack)`
+          })
+        });
+        const data = await res.json();
+        if (data.success) {
+          setServerRunning(true);
+          startSseLogs();
+        } else {
+          appendLog(`[Conductor Error] ${data.error || 'Failed to start full stack'}`, 'stderr');
+        }
+      } catch (err) {
+        appendLog(`[Conductor Error] ${err.message}`, 'stderr');
+      } finally {
+        btnDeckLaunchFull.disabled = false;
+      }
+    });
+  }
+
+  if (btnDeckTokens) {
+    btnDeckTokens.addEventListener('click', async () => {
+      btnDeckTokens.disabled = true;
+      appendLog('[Conductor] Generating 60-30-10 Design Tokens & DESIGN.md...', 'system');
+      switchToTab('tabLogs');
+      try {
+        const res = await fetch('/api/conductor/generate-tokens', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ path: currentPath })
+        });
+        const data = await res.json();
+        if (data.success) {
+          appendLog(`[Conductor] ✅ Generated DESIGN.md with 60-30-10 color hierarchy & typography tokens!`, 'stdout');
+        } else {
+          appendLog(`[Conductor Error] ${data.error || 'Failed to generate tokens'}`, 'stderr');
+        }
+      } catch (err) {
+        appendLog(`[Conductor Error] ${err.message}`, 'stderr');
+      } finally {
+        btnDeckTokens.disabled = false;
+      }
+    });
+  }
+
+  if (btnDeckInterrogate) {
+    btnDeckInterrogate.addEventListener('click', () => {
+      switchToTab('tabAgent');
+      if (agentPromptInput) {
+        agentPromptInput.value = '/interrogate Review uncommitted diffs for contract violations, edge cases, and missing tests';
+        executeAgentPrompt();
+      }
+    });
+  }
+
+  if (btnDeckDocs) {
+    btnDeckDocs.addEventListener('click', () => {
+      switchToTab('tabAgent');
+      if (agentPromptInput) {
+        agentPromptInput.value = '/doc-craft Audit codebase and generate publication-grade system documentation';
+        executeAgentPrompt();
+      }
+    });
+  }
+
+  function appendAgentLog(text, stream) {
+    if (!agentTerminalOutput) return;
+    const line = document.createElement('div');
+    line.className = `terminal-line ${stream}`;
+    line.textContent = text;
+    agentTerminalOutput.appendChild(line);
+
+    if (chkAgentAutoScroll && chkAgentAutoScroll.checked) {
+      agentTerminalOutput.scrollTop = agentTerminalOutput.scrollHeight;
+    }
+    if (badgeAgent) badgeAgent.classList.remove('hidden');
+  }
+
+  async function executeAgentPrompt(customPrompt = null) {
+    const text = customPrompt || (agentPromptInput ? agentPromptInput.value.trim() : '');
+    if (!text || !currentPath) return;
+
+    const engine = agentEngineSelect ? agentEngineSelect.value : 'agy';
+    const env = agentEnvSelect ? agentEnvSelect.value : (projectOsBadge.textContent.includes('Ubuntu') ? 'ubuntu' : 'windows');
+
+    appendAgentLog(`\n> [USER] ${text}\n`, 'system');
+    if (btnSendAgentPrompt) btnSendAgentPrompt.disabled = true;
+
+    try {
+      startSseLogs();
+      const res = await fetch('/api/conductor/agent-exec', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          path: currentPath,
+          prompt: text,
+          engine,
+          env
+        })
+      });
+      const data = await res.json();
+      if (!data.success) {
+        appendAgentLog(`❌ ${data.error || 'Failed to dispatch agent'}`, 'stderr');
+      }
+    } catch (err) {
+      appendAgentLog(`❌ Network error: ${err.message}`, 'stderr');
+    } finally {
+      if (btnSendAgentPrompt) btnSendAgentPrompt.disabled = false;
+      if (agentPromptInput && !customPrompt) agentPromptInput.value = '';
+    }
+  }
+
+  if (btnSendAgentPrompt) {
+    btnSendAgentPrompt.addEventListener('click', () => executeAgentPrompt());
+  }
+
+  if (agentPromptInput) {
+    agentPromptInput.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter') {
+        e.preventDefault();
+        executeAgentPrompt();
+      }
+    });
+  }
+
+  if (btnClearAgentLogs) {
+    btnClearAgentLogs.addEventListener('click', () => {
+      if (agentTerminalOutput) agentTerminalOutput.innerHTML = '';
+      if (badgeAgent) badgeAgent.classList.add('hidden');
+    });
+  }
+
+  document.querySelectorAll('.prompt-chip').forEach(chip => {
+    chip.addEventListener('click', () => {
+      const prompt = chip.getAttribute('data-prompt');
+      if (agentPromptInput) {
+        agentPromptInput.value = prompt;
+        agentPromptInput.focus();
+      }
+    });
   });
 })();

@@ -1664,6 +1664,493 @@ async function cleanArtifacts(targetPath, targets = []) {
   return { success: true, deleted, errors };
 }
 
+// --- Conductor Stack & Pinned Projects Logic ---
+const DATA_DIR = path.join(__dirname, 'data');
+const PINNED_PROJECTS_FILE = path.join(DATA_DIR, 'pinned_projects.json');
+const CONDUCTOR_SETTINGS_FILE = path.join(DATA_DIR, 'conductor_settings.json');
+
+async function ensureDataDir() {
+  if (!fs.existsSync(DATA_DIR)) {
+    await fsp.mkdir(DATA_DIR, { recursive: true });
+  }
+}
+
+async function getPinnedProjects() {
+  await ensureDataDir();
+  let pinned = [];
+  if (fs.existsSync(PINNED_PROJECTS_FILE)) {
+    try {
+      pinned = JSON.parse(await fsp.readFile(PINNED_PROJECTS_FILE, 'utf-8'));
+    } catch {}
+  } else {
+    // Seed default projects: workspace-tree itself and Automation if available
+    const defaultCandidates = [
+      __dirname,
+      path.join(os.homedir(), 'Automation')
+    ];
+    for (const p of defaultCandidates) {
+      if (fs.existsSync(p)) {
+        pinned.push({
+          path: p,
+          name: path.basename(p),
+          pinnedAt: Date.now()
+        });
+      }
+    }
+    await fsp.writeFile(PINNED_PROJECTS_FILE, JSON.stringify(pinned, null, 2), 'utf-8');
+  }
+
+  // Enrich each pinned item with live server status, ports, and detected stack
+  const enriched = await Promise.all(pinned.map(async (item) => {
+    const isWsl = isWslPath(item.path);
+    const key = normalizePathKey(item.path);
+    const isRunning = activeServers.has(key);
+    const runningServer = activeServers.get(key);
+
+    let stackInfo = null;
+    let ports = [];
+    try {
+      const details = await getProjectDetails(item.path);
+      if (details.success && details.details) {
+        stackInfo = {
+          projectType: details.details.projectType,
+          subType: details.details.subType,
+          scripts: details.details.scripts || [],
+          defaultScript: details.details.defaultScript
+        };
+      }
+    } catch {}
+
+    try {
+      const portRes = await getActiveListeningPorts(item.path);
+      if (portRes && portRes.projectPorts) {
+        ports = portRes.projectPorts.map(p => p.port);
+      }
+    } catch {}
+
+    const archPath = path.join(item.path, 'ARCHITECTURE.md');
+    const hasArch = fs.existsSync(archPath);
+
+    return {
+      id: key,
+      path: item.path,
+      name: item.name || path.basename(item.path),
+      os: isWsl ? 'ubuntu' : 'windows',
+      tags: item.tags || [],
+      pinnedAt: item.pinnedAt || Date.now(),
+      isRunning,
+      activeCommand: runningServer ? runningServer.info.command : null,
+      ports,
+      stackInfo,
+      hasArchitecture: hasArch
+    };
+  }));
+
+  return enriched;
+}
+
+async function pinProject(targetPath, metadata = {}) {
+  await ensureDataDir();
+  let pinned = [];
+  if (fs.existsSync(PINNED_PROJECTS_FILE)) {
+    try {
+      pinned = JSON.parse(await fsp.readFile(PINNED_PROJECTS_FILE, 'utf-8'));
+    } catch {}
+  }
+
+  const normTarget = normalizePathKey(targetPath);
+  const existingIdx = pinned.findIndex(p => normalizePathKey(p.path) === normTarget);
+
+  const entry = {
+    path: targetPath,
+    name: metadata.name || path.basename(targetPath),
+    tags: metadata.tags || [],
+    pinnedAt: Date.now()
+  };
+
+  if (existingIdx >= 0) {
+    pinned[existingIdx] = { ...pinned[existingIdx], ...entry };
+  } else {
+    pinned.push(entry);
+  }
+
+  await fsp.writeFile(PINNED_PROJECTS_FILE, JSON.stringify(pinned, null, 2), 'utf-8');
+  return { success: true, message: `Pinned ${entry.name}`, project: entry };
+}
+
+async function unpinProject(targetPath) {
+  await ensureDataDir();
+  let pinned = [];
+  if (fs.existsSync(PINNED_PROJECTS_FILE)) {
+    try {
+      pinned = JSON.parse(await fsp.readFile(PINNED_PROJECTS_FILE, 'utf-8'));
+    } catch {}
+  }
+
+  const normTarget = normalizePathKey(targetPath);
+  pinned = pinned.filter(p => normalizePathKey(p.path) !== normTarget);
+
+  await fsp.writeFile(PINNED_PROJECTS_FILE, JSON.stringify(pinned, null, 2), 'utf-8');
+  return { success: true, message: 'Unpinned project' };
+}
+
+async function profileStack(targetPath, forceRescan = false) {
+  const archFile = path.join(targetPath, 'ARCHITECTURE.md');
+  if (!forceRescan && fs.existsSync(archFile)) {
+    try {
+      const content = await fsp.readFile(archFile, 'utf-8');
+      return { success: true, path: targetPath, content, exists: true, cached: true };
+    } catch {}
+  }
+
+  // Attempt to invoke detect_stack.py
+  const scriptCandidates = [
+    path.join(os.homedir(), '.agents', 'skills', 'project-profiler', 'scripts', 'detect_stack.py'),
+    path.join(os.homedir(), 'Automation', '.agents', 'skills', 'project-profiler', 'scripts', 'detect_stack.py')
+  ];
+
+  const detectPyPath = scriptCandidates.find(p => fs.existsSync(p));
+  const isWsl = isWslPath(targetPath);
+
+  if (detectPyPath) {
+    try {
+      await new Promise((resolve, reject) => {
+        const cmd = `py -3 "${detectPyPath}" "${targetPath}"`;
+        exec(cmd, { windowsHide: true }, (err, stdout) => {
+          if (err) reject(err);
+          else resolve(stdout);
+        });
+      });
+      if (fs.existsSync(archFile)) {
+        const content = await fsp.readFile(archFile, 'utf-8');
+        return { success: true, path: targetPath, content, exists: true, generated: true };
+      }
+    } catch (err) {
+      console.warn('detect_stack.py execution failed, falling back to internal inspector:', err.message);
+    }
+  }
+
+  // Internal Fallback Profiler
+  const details = await getProjectDetails(targetPath);
+  const pType = details.details ? details.details.projectType : 'Unknown';
+  const pSub = details.details ? details.details.subType : '';
+  const scripts = details.details && details.details.scripts ? details.details.scripts.map(s => `\`${s.command}\``).join(', ') : 'None';
+
+  const content = `# Project Architecture & Tech Stack: ${path.basename(targetPath)}
+
+> **Notice for Coding Agents:** This file is the authoritative architectural blueprint for this codebase. Before proposing, adding, or modifying features, adhere to the technologies, patterns, and boundaries declared below.
+
+---
+
+## 1. Core Technology Stack
+
+| Layer | Technology | Details |
+|---|---|---|
+| **Primary Type** | ${pType} | Subtype: ${pSub || 'General'} |
+| **Scripts Discovered** | ${scripts} | Auto-detected from project manifests |
+| **Platform** | ${isWsl ? 'Ubuntu WSL' : 'Windows'} | Target OS |
+
+---
+
+## 2. Architecture & Directory Boundaries
+- **Project Root:** \`${targetPath}\`
+- **Subfolders:** ${details.details && details.details.subfolders ? details.details.subfolders.map(f => `\`${f}/\``).join(', ') : 'None'}
+
+---
+
+## 3. Background Services & Daemons
+- Automation runners available in \`scripts/dev.ps1\` and \`scripts/dev.sh\`.
+
+---
+
+## 4. Architectural Rules for Autonomous Agents
+1. **Model the domain:** Define types and boundary contracts before writing feature logic.
+2. **Never break working dev servers:** Free occupied ports cleanly before spawning replacements.
+3. **Keep verification evidence:** Execute real runtime commands before claiming completion.
+`;
+
+  try {
+    await fsp.writeFile(archFile, content, 'utf-8');
+  } catch {}
+
+  return { success: true, path: targetPath, content, exists: true, generated: true };
+}
+
+async function generateDevRunner(targetPath, customServices = null) {
+  const scriptsDir = path.join(targetPath, 'scripts');
+  if (!fs.existsSync(scriptsDir)) {
+    await fsp.mkdir(scriptsDir, { recursive: true });
+  }
+
+  let services = customServices;
+  if (!services || services.length === 0) {
+    services = [];
+    const details = await getProjectDetails(targetPath);
+    const d = details.details || {};
+    const pkgPath = path.join(targetPath, 'package.json');
+    const artisanPath = path.join(targetPath, 'artisan');
+    const pyManage = path.join(targetPath, 'manage.py');
+
+    if (fs.existsSync(artisanPath)) {
+      services.push({ name: 'Backend API', cmd: 'php', args: 'artisan serve --port=8000' });
+      if (fs.existsSync(path.join(targetPath, 'config', 'reverb.php'))) {
+        services.push({ name: 'Reverb WS', cmd: 'php', args: 'artisan reverb:start' });
+      }
+      services.push({ name: 'Queue Worker', cmd: 'php', args: 'artisan queue:listen' });
+    }
+
+    if (fs.existsSync(pkgPath)) {
+      try {
+        const pkg = JSON.parse(await fsp.readFile(pkgPath, 'utf-8'));
+        const s = pkg.scripts || {};
+        if (s.dev) services.push({ name: 'Frontend Dev', cmd: 'npm', args: 'run dev' });
+        else if (s.start) services.push({ name: 'App Server', cmd: 'npm', args: 'start' });
+      } catch {}
+    }
+
+    if (fs.existsSync(pyManage)) {
+      services.push({ name: 'Django Server', cmd: 'python', args: 'manage.py runserver' });
+    }
+
+    if (services.length === 0 && d.scripts && d.scripts.length > 0) {
+      services.push({ name: d.scripts[0].name, cmd: d.scripts[0].command, args: '' });
+    }
+    if (services.length === 0) {
+      services.push({ name: 'Dev Server', cmd: 'npm', args: 'run dev' });
+    }
+  }
+
+  // 1. Generate scripts/dev.ps1
+  const ps1Lines = [
+    '# Generated by Workspace Tree Conductor Stack',
+    'Write-Host "🚀 Starting Local Dev Stack for ' + path.basename(targetPath) + '..." -ForegroundColor Cyan',
+    '',
+    '$processes = @()',
+    '',
+    'function Start-DevService($name, $cmd, $args) {',
+    '    Write-Host "  [+] Starting $name..." -ForegroundColor Yellow',
+    '    if ($args) {',
+    '        $p = Start-Process -FilePath $cmd -ArgumentList $args -NoNewWindow -PassThru',
+    '    } else {',
+    '        $p = Start-Process -FilePath $cmd -NoNewWindow -PassThru',
+    '    }',
+    '    return $p',
+    '}',
+    '',
+    'try {'
+  ];
+
+  for (const s of services) {
+    ps1Lines.push(`    $processes += Start-DevService "${s.name}" "${s.cmd}" "${s.args || ''}"`);
+  }
+
+  ps1Lines.push(
+    '',
+    '    Write-Host "✅ All services running! Press Ctrl+C to stop all." -ForegroundColor Green',
+    '    while ($true) { Start-Sleep -Seconds 1 }',
+    '}',
+    'finally {',
+    '    Write-Host "`n🛑 Shutting down all services cleanly..." -ForegroundColor Red',
+    '    foreach ($p in $processes) {',
+    '        if ($p -and -not $p.HasExited) {',
+    '            Stop-Process -Id $p.Id -Force -ErrorAction SilentlyContinue',
+    '        }',
+    '    }',
+    '    Write-Host "All processes terminated." -ForegroundColor DarkGray',
+    '}'
+  );
+
+  const ps1Path = path.join(scriptsDir, 'dev.ps1');
+  await fsp.writeFile(ps1Path, ps1Lines.join('\r\n'), 'utf-8');
+
+  // 2. Generate scripts/dev.sh
+  const shLines = [
+    '#!/usr/bin/env bash',
+    '# Generated by Workspace Tree Conductor Stack',
+    'set -e',
+    '',
+    'echo -e "\\033[1;36m🚀 Starting Local Dev Stack for ' + path.basename(targetPath) + '...\\033[0m"',
+    'PIDS=()',
+    '',
+    'cleanup() {',
+    '    echo -e "\\n\\033[1;31m🛑 Shutting down all services cleanly...\\033[0m"',
+    '    for pid in "${PIDS[@]}"; do',
+    '        if kill -0 "$pid" 2>/dev/null; then',
+    '            kill "$pid" 2>/dev/null || true',
+    '        fi',
+    '    done',
+    '    wait 2>/dev/null',
+    '    echo -e "\\033[0;90mAll processes terminated.\\033[0m"',
+    '}',
+    'trap cleanup SIGINT SIGTERM EXIT',
+    ''
+  ];
+
+  for (const s of services) {
+    const fullCmd = s.args ? `${s.cmd} ${s.args}` : s.cmd;
+    shLines.push(`echo -e "\\033[1;33m  [+] Starting ${s.name}...\\033[0m"`);
+    shLines.push(`${fullCmd} &`);
+    shLines.push(`PIDS+=($!)`);
+  }
+
+  shLines.push(
+    '',
+    'echo -e "\\033[1;32m✅ All services running! Press Ctrl+C to stop all.\\033[0m"',
+    'wait'
+  );
+
+  const shPath = path.join(scriptsDir, 'dev.sh');
+  await fsp.writeFile(shPath, shLines.join('\n'), 'utf-8');
+
+  return {
+    success: true,
+    message: 'Generated scripts/dev.ps1 and scripts/dev.sh',
+    services,
+    files: ['scripts/dev.ps1', 'scripts/dev.sh']
+  };
+}
+
+async function generateDesignTokens(targetPath, options = {}) {
+  const accent = options.accent || '#0284c7';
+  const designFile = path.join(targetPath, 'DESIGN.md');
+
+  const content = `# Design System & 60-30-10 Visual Spine
+
+This design specification enforces visual calm and contrast hierarchy across all UI components.
+
+---
+
+## 1. 60-30-10 Color Architecture
+
+| Ratio | Layer | Role | Dark Mode Value | Light Mode Value |
+|---|---|---|---|---|
+| **60%** | **Neutral Canvas** | Canvas background & page base | \`#09090b\` / \`#0f172a\` | \`#f8fafc\` / \`#f4f4f5\` |
+| **30%** | **Structural Surface** | Cards, headers, modals, sidebars | \`#18181b\` / \`#1e293b\` | \`#ffffff\` / \`#f1f5f9\` |
+| **10%** | **High-Contrast Accent** | CTAs, active badges, focus rings | \`${accent}\` | \`${accent}\` |
+
+---
+
+## 2. Typography Hierarchy
+
+- **Display & Headings:** Plus Jakarta Sans, Geist, Space Grotesk
+- **UI & Body:** Inter, Geist Text, System Sans-Serif
+- **Code & Monospace:** JetBrains Mono, Fira Code
+
+---
+
+## 3. WCAG AAA Contrast Rule
+All primary action buttons and badge indicators must maintain at least 4.5:1 text contrast and 3:1 graphical element contrast against both 60% and 30% background surfaces.
+`;
+
+  await fsp.writeFile(designFile, content, 'utf-8');
+  return { success: true, file: 'DESIGN.md', path: designFile };
+}
+
+let activeAgentProcess = null;
+
+function runConductorAgent(targetPath, prompt, engine = 'agy', env = 'windows') {
+  if (activeAgentProcess) {
+    try {
+      activeAgentProcess.kill();
+    } catch {}
+    activeAgentProcess = null;
+  }
+
+  const isWsl = env === 'ubuntu' || isWslPath(targetPath);
+  let cmd = '';
+  let args = [];
+
+  if (engine === 'agy') {
+    if (isWsl) {
+      cmd = 'wsl.exe';
+      args = ['-d', 'Ubuntu', '--cd', toLinuxPath(targetPath), 'agy', prompt];
+    } else {
+      cmd = 'agy.exe';
+      args = [prompt];
+    }
+  } else if (engine === 'claude') {
+    if (isWsl) {
+      cmd = 'wsl.exe';
+      args = ['-d', 'Ubuntu', '--cd', toLinuxPath(targetPath), 'claude', '-p', prompt];
+    } else {
+      cmd = 'claude.cmd';
+      args = ['-p', prompt];
+    }
+  } else if (engine === 'gemini') {
+    if (isWsl) {
+      cmd = 'wsl.exe';
+      args = ['-d', 'Ubuntu', '--cd', toLinuxPath(targetPath), 'gemini', prompt];
+    } else {
+      cmd = 'powershell.exe';
+      args = ['-NoProfile', '-Command', `gemini "${prompt.replace(/"/g, '\\"')}"`];
+    }
+  } else {
+    // Shell execution
+    if (isWsl) {
+      cmd = 'wsl.exe';
+      args = ['-d', 'Ubuntu', '--cd', toLinuxPath(targetPath), 'bash', '-c', prompt];
+    } else {
+      cmd = 'powershell.exe';
+      args = ['-NoProfile', '-Command', prompt];
+    }
+  }
+
+  const child = spawn(cmd, args, {
+    cwd: isWsl ? undefined : targetPath,
+    shell: !isWsl,
+    windowsHide: true
+  });
+
+  activeAgentProcess = child;
+
+  const broadcastAgent = (type, text) => {
+    broadcastToClients({
+      type: 'agent-stream',
+      stream: type,
+      text,
+      engine,
+      projectPath: targetPath,
+      timestamp: new Date().toISOString()
+    });
+  };
+
+  broadcastAgent('status', `\n🤖 [Conductor ${engine.toUpperCase()}] Running: ${prompt}\n📂 Working Dir: ${targetPath}\n\n`);
+
+  child.stdout.on('data', chunk => broadcastAgent('stdout', chunk.toString()));
+  child.stderr.on('data', chunk => broadcastAgent('stderr', chunk.toString()));
+  child.on('error', err => broadcastAgent('error', `❌ Agent failed to start: ${err.message}\n`));
+  child.on('close', code => {
+    broadcastAgent('exit', `\n⏹️ [Agent Finished] Exit code ${code}\n`);
+    activeAgentProcess = null;
+  });
+
+  return { success: true, message: `Agent running with ${engine}` };
+}
+
+async function getConductorSettings() {
+  await ensureDataDir();
+  const defaults = {
+    defaultEngine: 'agy',
+    reasoningBudget: 'large (xhigh)',
+    defaultEnv: 'windows'
+  };
+  if (fs.existsSync(CONDUCTOR_SETTINGS_FILE)) {
+    try {
+      const data = JSON.parse(await fsp.readFile(CONDUCTOR_SETTINGS_FILE, 'utf-8'));
+      return { ...defaults, ...data };
+    } catch {}
+  }
+  return defaults;
+}
+
+async function saveConductorSettings(settings) {
+  await ensureDataDir();
+  const current = await getConductorSettings();
+  const updated = { ...current, ...settings };
+  await fsp.writeFile(CONDUCTOR_SETTINGS_FILE, JSON.stringify(updated, null, 2), 'utf-8');
+  return { success: true, settings: updated };
+}
+
 // MIME types dictionary
 const MIME_TYPES = {
   '.html': 'text/html; charset=utf-8',
@@ -1980,6 +2467,181 @@ const server = http.createServer(async (req, res) => {
     res.writeHead(200, { 'Content-Type': 'application/json' });
     res.end(JSON.stringify({ success: true, message: 'Browser mode' }));
     return;
+  }
+
+  // --- Conductor Stack & Pinned Projects APIs ---
+  if (pathname === '/api/projects/pinned' && req.method === 'GET') {
+    try {
+      const projects = await getPinnedProjects();
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ success: true, projects }));
+    } catch (err) {
+      res.writeHead(500, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ success: false, error: err.message }));
+    }
+    return;
+  }
+
+  if (pathname === '/api/projects/pin' && req.method === 'POST') {
+    let body = '';
+    req.on('data', chunk => { body += chunk; });
+    req.on('end', async () => {
+      try {
+        const { path: targetPath, name, tags } = JSON.parse(body || '{}');
+        if (!targetPath) {
+          res.writeHead(400, { 'Content-Type': 'application/json' });
+          res.end(JSON.stringify({ success: false, error: 'Target path is required' }));
+          return;
+        }
+        const result = await pinProject(targetPath, { name, tags });
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify(result));
+      } catch (err) {
+        res.writeHead(500, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ success: false, error: err.message }));
+      }
+    });
+    return;
+  }
+
+  if (pathname === '/api/projects/unpin' && req.method === 'POST') {
+    let body = '';
+    req.on('data', chunk => { body += chunk; });
+    req.on('end', async () => {
+      try {
+        const { path: targetPath } = JSON.parse(body || '{}');
+        if (!targetPath) {
+          res.writeHead(400, { 'Content-Type': 'application/json' });
+          res.end(JSON.stringify({ success: false, error: 'Target path is required' }));
+          return;
+        }
+        const result = await unpinProject(targetPath);
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify(result));
+      } catch (err) {
+        res.writeHead(500, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ success: false, error: err.message }));
+      }
+    });
+    return;
+  }
+
+  if (pathname === '/api/conductor/profile' && req.method === 'POST') {
+    let body = '';
+    req.on('data', chunk => { body += chunk; });
+    req.on('end', async () => {
+      try {
+        const { path: targetPath, forceRescan } = JSON.parse(body || '{}');
+        if (!targetPath) {
+          res.writeHead(400, { 'Content-Type': 'application/json' });
+          res.end(JSON.stringify({ success: false, error: 'Path is required' }));
+          return;
+        }
+        const result = await profileStack(targetPath, !!forceRescan);
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify(result));
+      } catch (err) {
+        res.writeHead(500, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ success: false, error: err.message }));
+      }
+    });
+    return;
+  }
+
+  if (pathname === '/api/conductor/generate-runner' && req.method === 'POST') {
+    let body = '';
+    req.on('data', chunk => { body += chunk; });
+    req.on('end', async () => {
+      try {
+        const { path: targetPath, services } = JSON.parse(body || '{}');
+        if (!targetPath) {
+          res.writeHead(400, { 'Content-Type': 'application/json' });
+          res.end(JSON.stringify({ success: false, error: 'Path is required' }));
+          return;
+        }
+        const result = await generateDevRunner(targetPath, services);
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify(result));
+      } catch (err) {
+        res.writeHead(500, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ success: false, error: err.message }));
+      }
+    });
+    return;
+  }
+
+  if (pathname === '/api/conductor/generate-tokens' && req.method === 'POST') {
+    let body = '';
+    req.on('data', chunk => { body += chunk; });
+    req.on('end', async () => {
+      try {
+        const { path: targetPath, theme, accent } = JSON.parse(body || '{}');
+        if (!targetPath) {
+          res.writeHead(400, { 'Content-Type': 'application/json' });
+          res.end(JSON.stringify({ success: false, error: 'Path is required' }));
+          return;
+        }
+        const result = await generateDesignTokens(targetPath, { theme, accent });
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify(result));
+      } catch (err) {
+        res.writeHead(500, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ success: false, error: err.message }));
+      }
+    });
+    return;
+  }
+
+  if (pathname === '/api/conductor/agent-exec' && req.method === 'POST') {
+    let body = '';
+    req.on('data', chunk => { body += chunk; });
+    req.on('end', async () => {
+      try {
+        const { path: targetPath, prompt, engine, env } = JSON.parse(body || '{}');
+        if (!targetPath || !prompt) {
+          res.writeHead(400, { 'Content-Type': 'application/json' });
+          res.end(JSON.stringify({ success: false, error: 'Path and prompt are required' }));
+          return;
+        }
+        const result = runConductorAgent(targetPath, prompt, engine, env);
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify(result));
+      } catch (err) {
+        res.writeHead(500, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ success: false, error: err.message }));
+      }
+    });
+    return;
+  }
+
+  if (pathname === '/api/conductor/settings') {
+    if (req.method === 'GET') {
+      try {
+        const settings = await getConductorSettings();
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ success: true, settings }));
+      } catch (err) {
+        res.writeHead(500, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ success: false, error: err.message }));
+      }
+      return;
+    }
+    if (req.method === 'POST') {
+      let body = '';
+      req.on('data', chunk => { body += chunk; });
+      req.on('end', async () => {
+        try {
+          const newSettings = JSON.parse(body || '{}');
+          const result = await saveConductorSettings(newSettings);
+          res.writeHead(200, { 'Content-Type': 'application/json' });
+          res.end(JSON.stringify(result));
+        } catch (err) {
+          res.writeHead(500, { 'Content-Type': 'application/json' });
+          res.end(JSON.stringify({ success: false, error: err.message }));
+        }
+      });
+      return;
+    }
   }
 
   // --- Static File Serving ---
